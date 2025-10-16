@@ -1,9 +1,9 @@
 import { $ } from "./dom.js";
 
-class GoogleTrnaslator {
+class GoogleTranslator {
     static SUPPORTED_LANGUAGES = [
-        "es",
         "en",
+        "es",
         "fr",
         "de",
         "it",
@@ -14,8 +14,8 @@ class GoogleTrnaslator {
     ];
 
     static FULL_LANGUAGES_CODES = {
-        es: 'es-ES',
         en: 'en-US',
+        es: 'es-ES',
         fr: 'fr-FR',
         de: 'de-DE',
         it: 'it-IT',
@@ -50,42 +50,44 @@ class GoogleTrnaslator {
         this.speakerButton = $("#speakerButton");
 
         //Configuracion Inicial
-        this.targetLanguage.value = GoogleTrnaslator.DEFAULT_TARGET_LANGUAGE;
+        this.targetLanguage.value = GoogleTranslator.DEFAULT_TARGET_LANGUAGE;
 
         // Verificar que el usuario tiene soporte para la APO de la tradiccion
         this.checkAPISupport();
     }
+
     checkAPISupport () {
         this.hasNativeTranslator = "Translator" in window;
         this.hasNativeDetector = "LanguageDetector" in window;
 
         if (!this.hasNativeTranslator || !this.hasNativeDetector) {
-            console.warn("API nativa de traduccion y deteccion de idiomas no soportada en tu navegador");   
+            console.warn("API nativa de traduccion y deteccion de idiomas no soportada en tu navegador");
+            this.showAPIWarning();   
         }else {
             console.log("API nativa de IA disponible");
         }
     }
 
+    // Mostrar aviso de que las APIs nativas no están disponibles
+    showAPIWarning() {
+        const warning = $("#apiWarning")
+        warning.style.display = "block"
+    }
+
     setupEventListeners() {
         this.inputText.addEventListener("input", () => {
             //actualizar el contador de letas 
-
-            //traducio el texto con un debounce
             this.debounceTranslate();
 
         });   
 
-        this.sourceLanguage.addEventListener("change", () => {
-            this.translate();
-        });
+        this.sourceLanguage.addEventListener('change', () => this.translate())
+        this.targetLanguage.addEventListener('change', () => this.translate())
 
-        this.targetLanguage.addEventListener("change", () => {
-            this.translate();
-        });
-
-        this.swapLanguages.addEventListener("click", () => {
-            this.swapLanguages();
-        });
+        this.swapLanguagesButton.addEventListener('click', () => this.swapLanguages())
+        this.micButton.addEventListener('click', () => this.startVoiceRecognition())
+        this.speakerButton.addEventListener('click', () => this.speakTranslation())
+        
     }
 
     debounceTranslate() {
@@ -95,12 +97,26 @@ class GoogleTrnaslator {
         }, 500);
     }
 
+    updateDetectedLanguage (detectedLanguage) {
+        // Actualizar visualmente el idioma detectado
+        const option = this.sourceLanguage.querySelector(`option[value="${detectedLanguage}"]`)
+
+        if (option) {
+        const autoOption = this.sourceLanguage.querySelector(`option[value="auto"]`)
+        autoOption.textContent = `Detectar idioma (${option.textContent})`
+        }
+    }
+
 
     async getTranslation(text) {
-        const sourceLanguage = this.sourceLanguage.value;
-        const targetLanguage = this.targetLanguage.value;
+        const sourceLanguage = this.sourceLanguage.value === 'auto'
+            ? await this.detectLanguage(text)
+            : this.sourceLanguage.value
 
-        if (sourceLanguage === targetLanguage) return text;
+        const targetLanguage = this.targetLanguage.value
+
+        if (sourceLanguage === targetLanguage) return text
+
 
         try {
             const status = await window.Translator.availability({
@@ -121,14 +137,15 @@ class GoogleTrnaslator {
         
         try {
             if (
-                !this.currentTranslator && this.currentTranslatorKey === translatorKey
+                !this.currentTranslator ||
+                this.currentTranslatorKey !== translatorKey
             ) {
-                this.currentTranslator = await window.Translater.create({
+                this.currentTranslator = await window.Translator.create({
                     sourceLanguage,
                     targetLanguage,
-                    monitor: (monitor) => {
+                     monitor: (monitor) => {
                         monitor.addEventListener("downloadprogress", (e) => {
-                            this.outputText.innerHTML = `<span class="loading">Descargando modelo: ${Math.floor(e.loaded * 100)}%</span>`;
+                        this.outputText.innerHTML = `<span class="loading">Descargando modelo: ${Math.floor(e.loaded * 100)}%</span>`
                         })
                     }
                 });
@@ -155,6 +172,11 @@ class GoogleTrnaslator {
 
         this.outputText.textContent = 'Traduciendo...';
 
+        if (this.sourceLanguage.value === 'auto') {
+            const detectedLanguage = await this.detectLanguage(text)
+            this.updateDetectedLanguage(detectedLanguage)
+        }
+
         try {
             const translation = await this.getTranslation(text);
             this.outputText.textContent = translation;
@@ -164,14 +186,121 @@ class GoogleTrnaslator {
             const hasSupport = this.checkAPISupport();
             if (!hasSupport) {
                 this.outputText.textContent = "!Error! No tienes soporte natico a la API de tradiccion con IA";
+                return; 
             }
+            this.outputText.textContent = "Error al traducir";
         }
     }
 
-    swapLanguages() {
-        //intercambiar los idiomas del sourceLanguage y targetLanguage
+    async swapLanguages() {
+        // primero, detectar si source es 'auto' para saber qué idioma
+        // hay que pasar al output
+        if (this.sourceLanguage.value === 'auto') {
+            const detectedLanguage = await this.detectLanguage(this.inputText.value)
+            this.sourceLanguage.value = detectedLanguage
+        }
+
+        // intercambiar los valores
+        const temporalLanguage = this.sourceLanguage.value
+        this.sourceLanguage.value = this.targetLanguage.value
+        this.targetLanguage.value = temporalLanguage
+
+        // intercambiar los textos
+        this.inputText.value = this.outputText.value
+        this.outputText.value = ""
+
+        if (this.inputText.value.trim()) {
+            this.translate()
+        }
+    }
+
+    getFullLanguageCode(languageCode) {
+        return GoogleTranslator.FULL_LANGUAGES_CODES[languageCode] ?? GoogleTranslator.DEFAULT_SOURCE_LANGUAGE
+    }
+
+    async startVoiceRecognition() {
+        const hasNativeRecognitionSupport = "SpeechRecognition" in window || "webkitSpeechRecognition" in window
+        if (!hasNativeRecognitionSupport) return
+
+        const SpeechRecognition = window.SpeechRecognition ?? window.webkitSpeechRecognition
+        const recognition = new SpeechRecognition()
+
+        recognition.continuous = false
+        recognition.interimResults = false
+
+        const language = this.sourceLanguage.value === 'auto'
+        ? await this.detectLanguage(this.inputText.value)
+        : this.sourceLanguage.value
+
+        recognition.lang = this.getFullLanguageCode(language)
+        
+        recognition.onstart = () => {
+        this.micButton.style.backgroundColor = "var(--google-red)"
+        this.micButton.style.color = "white"
+        }
+
+        recognition.onend = () => {
+        this.micButton.style.backgroundColor = ""
+        this.micButton.style.color = ""
+        }
+
+        recognition.onresult = (event) => {
+        console.log(event.results)
+
+        const [{ transcript }] = event.results[0]
+        this.inputText.value = transcript
+        this.translate()
+        }
+
+        recognition.onerror = (event) => {
+        console.error('Error de reconocimiento de voz: ', event.error)
+        }
+
+        recognition.start()
+    }
+
+    speakTranslation() {
+        const hasNativeSupportSynthesis = "SpeechSynthesis" in window
+        if (!hasNativeSupportSynthesis) return
+        
+        const text = this.outputText.textContent
+        if (!text) return
+
+        const utterance = new SpeechSynthesisUtterance(text)
+        utterance.lang = this.getFullLanguageCode(this.targetLanguage.value)
+        utterance.rate = 0.8
+
+        utterance.onstart = () => {
+        this.speakerButton.style.backgroundColor = "var(--google-green)"
+        this.speakerButton.style.color = "white"
+        }
+
+        utterance.onend = () => {
+        this.speakerButton.style.backgroundColor = ""
+        this.speakerButton.style.color = ""
+        }
+
+        window.speechSynthesis.speak(utterance)
+    }
+
+    async detectLanguage (text) {
+        try {
+        if (!this.currentDetector) {
+            this.currentDetector = await window.LanguageDetector.create({
+            expectedInputLanguages: GoogleTranslator.SUPPORTED_LANGUAGES
+            })
+        }
+
+        const results = await this.currentDetector.detect(text)
+        const detectedLanguage = results[0]?.detectedLanguage
+
+        return detectedLanguage === 'und' ? GoogleTranslator.DEFAULT_SOURCE_LANGUAGE : detectedLanguage
+        } catch (error) {
+        console.error("No he podido averiguar el idioma: ", error)
+        return GoogleTranslator.DEFAULT_SOURCE_LANGUAGE
+        }
     }
 }
 
 
-const googleTranslator = new GoogleTrnaslator();
+const googleTranslator = new GoogleTranslator();
